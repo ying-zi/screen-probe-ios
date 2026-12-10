@@ -1,0 +1,155 @@
+name: Build Unsigned IPA
+
+# 触发方式：
+#   推送 tag  t1.0.0 -> 测试构建，pre-release
+#   推送 tag  v1.0.0 -> 正式构建，release
+#   手动 Run workflow -> 测试构建（tag 用当前时间戳）
+on:
+  push:
+    tags:
+      - 't*'
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Release
+    # macos-26 为最新 macOS（arm64），默认 Xcode 26，自带 iOS 26 SDK
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Resolve tag / version / build time
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="t$(date -u +%Y%m%d%H%M%S)"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG:1}"
+          BUILD_TIME="$(date -u +%Y%m%d-%H%M%S)"
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+
+          case "$TAG" in
+            t*) CHANNEL="testing"; PRERELEASE="true" ;;
+            v*) CHANNEL="release"; PRERELEASE="false" ;;
+            *)  echo "Unsupported tag: $TAG" >&2; exit 1 ;;
+          esac
+
+          IPA_NAME="ScreenProbe-${VERSION}-${BUILD_TIME}-${CHANNEL}-unsigned.ipa"
+          echo "tag=${TAG}"           >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}"   >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}"   >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Tag=${TAG} | Version=${VERSION} | Channel=${CHANNEL} | IPA=${IPA_NAME}"
+
+      - name: Show available schemes
+        run: xcodebuild -list -project ScreenProbe.xcodeproj
+
+      - name: Build unsigned archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project ScreenProbe.xcodeproj \
+            -scheme ScreenProbe \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${PWD}/build/ScreenProbe.xcarchive" \
+            -quiet \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$(find build/ScreenProbe.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          if [[ -z "$APP" ]]; then
+            echo "No .app found in xcarchive" >&2
+            exit 1
+          fi
+          SHORT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+          echo "Info.plist -> CFBundleShortVersionString=${SHORT} | CFBundleVersion=${BUILD}"
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry "${{ steps.meta.outputs.ipa_name }}" Payload
+          echo "IPA ready: build/${{ steps.meta.outputs.ipa_name }}"
+          ls -lh "${{ steps.meta.outputs.ipa_name }}"
+
+      - name: Upload artifact (for traceability)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScreenProbe-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.channel }}
+          path: build/${{ steps.meta.outputs.ipa_name }}
+          retention-days: 30
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          IPA_PATH: build/${{ steps.meta.outputs.ipa_name }}
+          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<EOF
+          ScreenProbe ${VERSION} (${CHANNEL}) — unsigned IPA
+
+          - Version: ${VERSION}
+          - Channel: ${CHANNEL}
+          - Build time (UTC): ${BUILD_TIME}
+          - Artifact: unsigned IPA (sideload via AltStore/Sideloadly)
+          - Note: sideload with any signing method; no special entitlement needed
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release edit "$TAG" --prerelease --title "ScreenProbe ${VERSION} (${CHANNEL})" --notes "$NOTES"
+            else
+              gh release edit "$TAG" --title "ScreenProbe ${VERSION}" --notes "$NOTES"
+            fi
+          else
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release create "$TAG" "$IPA_PATH" --prerelease --title "ScreenProbe ${VERSION} (${CHANNEL})" --notes "$NOTES"
+            else
+              gh release create "$TAG" "$IPA_PATH" --title "ScreenProbe ${VERSION}" --notes "$NOTES"
+            fi
+          fi
