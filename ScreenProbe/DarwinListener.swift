@@ -4,10 +4,10 @@ import Foundation
 /// 这些通知名不是公开 API，本探针的目的正是验证其在目标 iOS 版本上是否仍有效。
 final class DarwinListener {
 
-    // 通知名（CFString）
-    private let nLockComplete = "com.apple.springboard.lockcomplete" as CFString
-    private let nLockState    = "com.apple.springboard.lockstate" as CFString
-    private let nBlankScreen  = "com.apple.springboard.hasBlankedScreen" as CFString
+    // 通知名（新 SDK 要求 CFString 包装成 CFNotificationName）
+    private let nLockComplete = CFNotificationName("com.apple.springboard.lockcomplete" as CFString)
+    private let nLockState    = CFNotificationName("com.apple.springboard.lockstate" as CFString)
+    private let nBlankScreen  = CFNotificationName("com.apple.springboard.hasBlankedScreen" as CFString)
 
     private var isObserving = false
 
