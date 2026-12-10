@@ -4,10 +4,14 @@ import Foundation
 /// 这些通知名不是公开 API，本探针的目的正是验证其在目标 iOS 版本上是否仍有效。
 final class DarwinListener {
 
-    // 通知名（新 SDK 要求 CFString 包装成 CFNotificationName）
-    private let nLockComplete = CFNotificationName("com.apple.springboard.lockcomplete" as CFString)
-    private let nLockState    = CFNotificationName("com.apple.springboard.lockstate" as CFString)
-    private let nBlankScreen  = CFNotificationName("com.apple.springboard.hasBlankedScreen" as CFString)
+    // 通知名：AddObserver 要 CFString，RemoveObserver 要 CFNotificationName（新 SDK 两者不同）
+    private let nLockComplete = "com.apple.springboard.lockcomplete" as CFString
+    private let nLockState    = "com.apple.springboard.lockstate" as CFString
+    private let nBlankScreen  = "com.apple.springboard.hasBlankedScreen" as CFString
+
+    private var removeNames: [CFNotificationName] {
+        [CFNotificationName(nLockComplete), CFNotificationName(nLockState), CFNotificationName(nBlankScreen)]
+    }
 
     private var isObserving = false
 
@@ -39,8 +43,8 @@ final class DarwinListener {
         guard isObserving else { return }
         isObserving = false
         let center = CFNotificationCenterGetDarwinNotifyCenter()
-        CFNotificationCenterRemoveObserver(center, nil, nLockComplete, nil)
-        CFNotificationCenterRemoveObserver(center, nil, nLockState, nil)
-        CFNotificationCenterRemoveObserver(center, nil, nBlankScreen, nil)
+        for name in removeNames {
+            CFNotificationCenterRemoveObserver(center, nil, name, nil)
+        }
     }
 }
